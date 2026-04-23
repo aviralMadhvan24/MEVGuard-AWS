@@ -1,0 +1,17 @@
+{
+  "name": "aws_pipeline",
+  "version": "1.0.0",
+  "description": "Full event-driven AWS-native implementation of the architecture described in `aws_enterprise_architecture.md`.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "aws-sdk": "^2.1693.0",
+    "web3": "^4.16.0"
+  }
+}

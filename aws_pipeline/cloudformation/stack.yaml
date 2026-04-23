@@ -1,0 +1,156 @@
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: MEVGuard Enterprise Pipeline (Kinesis Version, No ECS)
+
+Resources:
+
+# -----------------------------------------------------------
+# Kinesis Stream (Ingestion Layer)
+# -----------------------------------------------------------
+  TxStream:
+    Type: AWS::Kinesis::Stream
+    Properties:
+      Name: mevguard-tx-stream
+      ShardCount: 1
+
+# -----------------------------------------------------------
+# DynamoDB (Storage Layer)
+# -----------------------------------------------------------
+  AlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: mevguard-alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: alert_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: alert_id
+          KeyType: HASH
+
+# -----------------------------------------------------------
+# SNS (Notification Layer)
+# -----------------------------------------------------------
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: mevguard-alerts
+
+# -----------------------------------------------------------
+# Lambda Execution Role
+# -----------------------------------------------------------
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub mevguard-lambda-role-${AWS::StackName}
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+      Policies:
+        - PolicyName: KinesisDynamoSNSAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              # Kinesis Read
+              - Effect: Allow
+                Action:
+                  - kinesis:GetRecords
+                  - kinesis:GetShardIterator
+                  - kinesis:DescribeStream
+                  - kinesis:ListStreams
+                Resource: !GetAtt TxStream.Arn
+
+              # DynamoDB Write
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                Resource: !GetAtt AlertsTable.Arn
+
+              # SNS Publish
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref AlertsTopic
+
+# -----------------------------------------------------------
+# Lambda Function (Processing Layer)
+# -----------------------------------------------------------
+  TxProcessorLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: mevguard-tx-processor
+      Runtime: python3.10
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 15
+
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import base64
+          import uuid
+
+          dynamodb = boto3.resource('dynamodb')
+          table = dynamodb.Table('mevguard-alerts')
+          sns = boto3.client('sns')
+
+          TOPIC_ARN = None  # will be injected via env if needed
+
+          def lambda_handler(event, context):
+              for record in event['Records']:
+                  payload = base64.b64decode(record['kinesis']['data'])
+                  tx = json.loads(payload)
+
+                  # simple risk logic
+                  if tx.get("value", 0) > 1000000:
+                      alert = {
+                          "alert_id": str(uuid.uuid4()),
+                          "tx": tx
+                      }
+
+                      table.put_item(Item=alert)
+
+                      # publish alert
+                      if TOPIC_ARN:
+                          sns.publish(
+                              TopicArn=TOPIC_ARN,
+                              Message=json.dumps(alert)
+                          )
+
+              return {"status": "processed"}
+
+# -----------------------------------------------------------
+# Kinesis → Lambda Trigger
+# -----------------------------------------------------------
+  TxEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt TxStream.Arn
+      FunctionName: !Ref TxProcessorLambda
+      StartingPosition: LATEST
+      BatchSize: 100
+
+# -----------------------------------------------------------
+# Outputs
+# -----------------------------------------------------------
+Outputs:
+
+  KinesisStreamName:
+    Value: !Ref TxStream
+
+  DynamoTable:
+    Value: !Ref AlertsTable
+
+  LambdaFunction:
+    Value: !Ref TxProcessorLambda
+
